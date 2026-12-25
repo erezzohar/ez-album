@@ -1,0 +1,286 @@
+'use strict';
+// EZ Album web app: local server (http://localhost:4510) + browser UI in public/.
+// Mechanical steps run the CLI (node cli/ez.js); judgment steps run Claude Code skills headless (claude -p "/ez-album-...").
+const http = require('http');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawn } = require('child_process');
+const sharp = require('sharp');
+const A = require('./lib/album');
+const B = require('./lib/book');
+const { validate } = require('./lib/validate');
+const { viewerHtml, albumData } = require('./lib/viewer');
+const { THEMES } = require('./lib/core');
+const { normalize, applyPlan } = require('./lib/tripplan');
+
+const PORT = +process.env.EZALBUM_PORT || 4510;
+const APP = __dirname;
+const CFG_FILE = path.join(os.homedir(), '.ezalbum.json');
+const cfg = () => A.readJson(CFG_FILE, { recent: [] });
+const remember = (base) => { const c = cfg(); c.recent = [base, ...c.recent.filter((b) => b !== base)].slice(0, 10); A.writeJson(CFG_FILE, c); };
+const knownBase = (p) => cfg().recent.some((b) => path.resolve(p).toLowerCase().startsWith(path.resolve(b).toLowerCase() + path.sep) || path.resolve(p).toLowerCase() === path.resolve(b).toLowerCase());
+
+// ---------- jobs ----------
+const jobs = new Map(); let jobSeq = 0;
+function newJob(title, base) {
+  const job = { id: ++jobSeq, title, base, status: 'running', log: [], started: Date.now(), listeners: new Set() };
+  jobs.set(job.id, job); return job;
+}
+function log(job, line) { const l = String(line).replace(/\s+$/, ''); if (!l) return; job.log.push(l); if (job.log.length > 4000) job.log.shift(); for (const s of job.listeners) s.write(`data: ${JSON.stringify({ line: l })}\n\n`); }
+function finish(job, status) { job.status = status; job.ended = Date.now(); for (const s of job.listeners) { s.write(`data: ${JSON.stringify({ status })}\n\n`); s.end(); } job.listeners.clear(); }
+
+function runProc(job, cmd, args, opts = {}) {
+  return new Promise((resolve) => {
+    log(job, `$ ${cmd} ${args.map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ')}`);
+    const p = spawn(cmd, args, { cwd: APP, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], ...opts });   // no stdin: claude -p would wait for it
+    let buf = '';
+    const onData = (d) => {
+      buf += d.toString('utf8'); let i;
+      while ((i = buf.indexOf('\n')) >= 0) { const line = buf.slice(0, i); buf = buf.slice(i + 1); (opts.parse || ((x) => log(job, x)))(line); }
+    };
+    p.stdout.on('data', onData); p.stderr.on('data', (d) => log(job, d.toString('utf8')));
+    p.on('error', (e) => { log(job, `ERROR: ${e.message}`); resolve(1); });
+    p.on('close', (code) => { if (buf) (opts.parse || ((x) => log(job, x)))(buf); resolve(code); });
+  });
+}
+
+// Claude Code headless: the skills live in this app's .claude/skills, so claude runs with cwd = app folder.
+function runClaude(job, prompt, base) {
+  const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits', '--add-dir', base,
+    '--allowedTools', 'Bash(node:*)', 'PowerShell(node:*)', 'Read', 'Write', 'Edit', 'Glob', 'Grep'];
+  const parse = (line) => {
+    if (!line.trim()) return;
+    let ev; try { ev = JSON.parse(line); } catch (_) { return log(job, line); }
+    if (ev.type === 'assistant' && ev.message && ev.message.content) {
+      for (const c of ev.message.content) {
+        if (c.type === 'text' && c.text.trim()) log(job, c.text.trim());
+        if (c.type === 'tool_use') log(job, `  · ${c.name} ${c.input && (c.input.command || c.input.file_path || c.input.pattern || '')}`.slice(0, 300));
+      }
+    } else if (ev.type === 'result') log(job, `— finished: ${ev.subtype || ''} ${ev.total_cost_usd ? '($' + ev.total_cost_usd.toFixed(2) + ')' : ''}`);
+  };
+  return runProc(job, process.env.EZALBUM_CLAUDE || 'claude', args, { parse });
+}
+
+async function pool(items, n, fn) { const q = [...items]; await Promise.all(Array.from({ length: Math.min(n, q.length) }, async () => { while (q.length) await fn(q.shift()); })); }
+
+const STEPS = {
+  split: { title: '1 · Split into day folders', run: async (job, base, o) => runProc(job, process.execPath, ['cli/ez.js', 'split', base, '--mode', o.mode === 'move' ? 'move' : 'copy']) },
+  select: { title: '2 · Select best photo per scene', perDay: true, skill: 'ez-album-select' },
+  highlights: { title: '3 · Highlights (1-3 per day)', skill: 'ez-album-highlights' },
+  contents: { title: '4 · Introduction & contents', skill: 'ez-album-contents' },
+  pages: { title: '5 · Day pages', perDay: true, skill: 'ez-album-pages' },
+  covers: { title: '6 · Covers', skill: 'ez-album-cover' },
+  render: { title: 'Re-render book (theme/language)', run: async (job, base) => runProc(job, process.execPath, ['cli/ez.js', 'render-all', base]) },
+};
+
+// A skill can end "successfully" without producing anything (e.g. a blocked command). Check the output exists.
+function dayMissing(step, base, n) {
+  const d = A.dayFolders(base).find((x) => x.n === n); if (!d) return null;
+  const sel = path.join(base, d.folder, 'selected'); const nSel = fs.existsSync(sel) ? fs.readdirSync(sel).filter((f) => /\.(jpe?g|png)$/i.test(f)).length : 0;
+  if (step === 'select') return nSel ? null : 'no photos were copied to selected/';
+  if (step === 'pages') { const bk = A.P(base).book; const re = new RegExp('^p\\d{3}_Day' + String(n).padStart(2, '0') + '_');
+    return fs.existsSync(bk) && fs.readdirSync(bk).some((f) => re.test(f)) ? null : (nSel ? 'no pages were rendered to Book/' : 'no selected photos (run step 2 first)'); }
+  return null;
+}
+function stepMissing(step, base) {
+  if (step === 'highlights') { const no = A.dayFolders(base).filter((d) => !B.highlightFile(base, d.n)).map((d) => d.n); return no.length ? 'no highlight for day ' + no.join(', ') : null; }
+  if (step === 'contents') { const bk = A.P(base).book; return fs.existsSync(bk) && fs.readdirSync(bk).some((f) => /_Contents\.jpg$/.test(f)) ? null : 'contents pages were not rendered'; }
+  if (step === 'covers') return fs.existsSync(A.P(base).coversOut) && fs.readdirSync(A.P(base).coversOut).length ? null : 'no covers were rendered';
+  return null;
+}
+
+async function startStep(step, base, opts) {
+  const S = STEPS[step]; if (!S) throw new Error('unknown step');
+  opts = { ...opts, note: String(opts.note || '').replace(/\s+/g, ' ').trim().slice(0, 800) };   // free-text request from the user, passed to the skill
+  const job = newJob(S.title + (opts.day ? ` — Day ${opts.day}` : '') + (opts.note ? ' — fix' : ''), base);
+  if (opts.note) log(job, `Request: ${opts.note}`);
+  (async () => {
+    try {
+      let code = 0;
+      if (S.run) code = await S.run(job, base, opts);
+      else if (S.perDay) {
+        const days = opts.day ? [+opts.day] : A.dayFolders(base).map((d) => d.n);
+        let fails = 0;
+        await pool(days, +opts.parallel || 3, async (n) => {
+          const c = await runClaude(job, `/${S.skill} ${base} --day ${n}${opts.note ? ' ' + opts.note : ''}`, base);
+          const miss = c === 0 ? dayMissing(step, base, n) : null;
+          log(job, `Day ${n}: ${c !== 0 ? 'FAILED (exit ' + c + ')' : miss ? 'INCOMPLETE: ' + miss : 'done'}`); if (c || miss) fails++;
+        });
+        code = fails ? 1 : 0;
+      } else {
+        code = await runClaude(job, `/${S.skill} ${base}${opts.day ? ' --day ' + opts.day : ''}${opts.note ? ' ' + opts.note : ''}`, base);
+        const miss = code === 0 ? stepMissing(step, base) : null; if (miss) { log(job, 'INCOMPLETE: ' + miss); code = 1; }
+      }
+      try { const r = validate(base); log(job, `Album check: ${r.errors} errors, ${r.warnings} warnings${r.errors ? ' (see Check album)' : ''}`); for (const i of r.issues.filter((x) => x.level === 'error').slice(0, 12)) log(job, `  ✗ ${i.message}`); } catch (_) {}
+      finish(job, code === 0 ? 'done' : 'failed');
+    } catch (e) { log(job, 'ERROR: ' + e.message); finish(job, 'failed'); }
+  })();
+  return job;
+}
+
+// ---------- state for the UI ----------
+const rel = (base, f) => path.relative(base, f).split(path.sep).join('/');
+const imgs = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => /\.(jpe?g|png|webp)$/i.test(f)).sort() : []);
+function state(base) {
+  const album = A.loadAlbum(base); const plan = A.planPages(base, album); const P = A.P(base);
+  return {
+    base, album, bookPages: A.bookPageCount(plan),
+    rootPhotos: fs.readdirSync(base).filter((f) => /\.(jpe?g|png|heic|heif|webp|tiff?)$/i.test(f)).length,   // not split into days yet
+    dates: { start: album.trip.start || (album.days[0] && album.days[0].date) || '', end: album.trip.end || (album.days.length && album.days[album.days.length - 1].date) || '', fromPhotos: { start: !album.trip.start, end: !album.trip.end } },
+    themes: Object.entries(THEMES).map(([id, t]) => ({ id, name: t.name, description: t.description, bg: t.bg, accent: t.accent, text: t.text })),
+    contentsVariants: Object.entries(B.CONTENTS_VARIANTS).map(([id, v]) => ({ id, name: v.name, pages: imgs(path.join(P.book, `_contents_${id}`)).map((f) => rel(base, path.join(P.book, `_contents_${id}`, f))) })),
+    days: album.days.map((d) => {
+      const s = A.loadDay(base, d.n); const pl = plan.find((x) => x.n === d.n);
+      const dayDir = path.join(base, d.folder);
+      return { ...d, originals: imgs(dayDir).length, selected: imgs(path.join(dayDir, 'selected')).map((f) => `${d.folder}/selected/${f}`), highlight: (() => { const h = B.highlightFile(base, d.n); return h ? rel(base, h) : null; })(), pagesSpec: (s.pages || []).length, description: s.description, pageRange: pl ? [pl.start, pl.end] : null };
+    }),
+    book: imgs(P.book).map((f) => `Book/${f}`),
+    covers: A.loadCovers(base), coverFiles: imgs(P.coversOut).map((f) => `Covers/${f}`),
+    jobs: [...jobs.values()].filter((j) => j.base === base).map((j) => ({ id: j.id, title: j.title, status: j.status, started: j.started })),
+  };
+}
+
+// ---------- http ----------
+const send = (res, code, body, type = 'application/json; charset=utf-8') => { res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store' }); res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body)); };
+const readBody = (req) => new Promise((r) => { let b = ''; req.on('data', (c) => { b += c; }); req.on('end', () => { try { r(JSON.parse(b || '{}')); } catch (_) { r({}); } }); });
+const checkBase = (b) => { if (!b || !fs.existsSync(b) || !fs.statSync(b).isDirectory()) throw new Error(`folder not found: ${b}`); return path.resolve(b); };
+
+// ---------- folder browser (the browser itself cannot hand a web page a full local path) ----------
+const PHOTO_RE = /\.(jpe?g|png|heic|heif|webp|tiff?)$/i;
+function quickPlaces() {
+  const home = os.homedir();
+  const drives = process.platform === 'win32' ? [...'CDEFGHIJKLMNOPQRSTUVWXYZ'].map((c) => `${c}:\\`).filter((d) => { try { return fs.existsSync(d); } catch (_) { return false; } }) : [];
+  // photo folders: the profile's Pictures (also under OneDrive) and a top-level Pictures/Photos folder on any drive (e.g. C:\Pictures)
+  const pics = [path.join(home, 'Pictures'), path.join(home, 'OneDrive', 'Pictures'), ...drives.flatMap((d) => [path.join(d, 'Pictures'), path.join(d, 'Photos')])]
+    .filter((p, i, a) => fs.existsSync(p) && a.findIndex((x) => x.toLowerCase() === p.toLowerCase()) === i)
+    .map((p) => ({ label: p.startsWith(home) ? (p.includes('OneDrive') ? 'OneDrive Pictures' : 'Pictures') : p.replace(/\\$/, ''), path: p, pictures: true, subs: (() => { try { return fs.readdirSync(p, { withFileTypes: true }).filter((d) => d.isDirectory()).length; } catch (_) { return 0; } })() }))
+    .sort((a, b) => b.subs - a.subs);           // the folder with the most sub-folders (where trips live) first
+  const q = [...pics, { label: 'Home', path: home }, { label: 'Desktop', path: path.join(home, 'Desktop') }, { label: 'Downloads', path: path.join(home, 'Downloads') }];
+  q.push(...drives.map((d) => ({ label: d.slice(0, 2), path: d, drive: true })));
+  if (process.platform !== 'win32') q.push({ label: '/', path: '/', drive: true });
+  for (const r of cfg().recent) if (fs.existsSync(r)) q.push({ label: path.basename(r) || r, path: r, recent: true });
+  return q.filter((x) => x.drive || x.recent || fs.existsSync(x.path));
+}
+function browse(dir) {
+  const p = path.resolve(dir);
+  const entries = fs.readdirSync(p, { withFileTypes: true });
+  const dirs = [];
+  for (const e of entries) {
+    if (!e.isDirectory() || /^[.$]/.test(e.name) || e.name === '_ezalbum' || e.name === 'node_modules' || /^(System Volume Information|Windows|Program Files.*|ProgramData|AppData)$/i.test(e.name)) continue;
+    const full = path.join(p, e.name);
+    let photos = 0, days = 0;
+    try { for (const c of fs.readdirSync(full, { withFileTypes: true })) { if (c.isFile() && PHOTO_RE.test(c.name)) photos++; else if (c.isDirectory() && A.DAY_DIR_RE.test(c.name)) days++; } } catch (_) { continue; }   // no access
+    dirs.push({ name: e.name, path: full, photos, days });
+  }
+  dirs.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+  const parent = path.dirname(p) !== p ? path.dirname(p) : null;
+  const crumbs = []; for (let c = p; ; c = path.dirname(c)) { crumbs.unshift({ name: path.basename(c) || c.replace(/[\\/]+$/, ''), path: c }); if (path.dirname(c) === c) break; }
+  return { path: p, parent, crumbs, photos: entries.filter((e) => e.isFile() && PHOTO_RE.test(e.name)).length, days: entries.filter((e) => e.isDirectory() && A.DAY_DIR_RE.test(e.name)).length, dirs };
+}
+
+const server = http.createServer(async (req, res) => {
+  // only answer requests addressed to this local server (blocks other websites reaching it via DNS rebinding)
+  const host = String(req.headers.host || '').toLowerCase();
+  if (host !== `localhost:${PORT}` && host !== `127.0.0.1:${PORT}`) { res.writeHead(403); return res.end('forbidden'); }
+  const u = new URL(req.url, `http://localhost:${PORT}`);
+  try {
+    if (u.pathname === '/api/browse') {
+      const p = u.searchParams.get('path');
+      return send(res, 200, { places: quickPlaces(), ...(p ? browse(p) : { path: null, dirs: [] }) });
+    }
+    if (req.method === 'GET' && (u.pathname === '/' || u.pathname.startsWith('/static/'))) {
+      const f = u.pathname === '/' ? 'index.html' : u.pathname.slice(8);
+      const file = path.join(APP, 'public', path.normalize(f).replace(/^(\.\.[\\/])+/, ''));
+      if (!file.startsWith(path.join(APP, 'public')) || !fs.existsSync(file)) return send(res, 404, 'not found', 'text/plain');
+      const type = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' }[path.extname(file)] || 'application/octet-stream';
+      return send(res, 200, fs.readFileSync(file), type + '; charset=utf-8');
+    }
+    if (u.pathname === '/api/recent') return send(res, 200, cfg());
+    if (u.pathname === '/api/state') { const base = checkBase(u.searchParams.get('base')); remember(base); return send(res, 200, state(base)); }
+    if (u.pathname === '/img') {           // image or thumbnail from inside a known trip folder only
+      const base = checkBase(u.searchParams.get('base')); const file = path.resolve(base, u.searchParams.get('p') || '');
+      if (!knownBase(file) || !fs.existsSync(file)) return send(res, 404, 'not found', 'text/plain');
+      const w = Math.min(+u.searchParams.get('w') || 0, 2400);
+      if (!w) return send(res, 200, fs.readFileSync(file), 'image/jpeg');
+      const st = fs.statSync(file); const key = `${path.basename(file)}_${w}_${st.size}_${+st.mtime}.jpg`;
+      const cache = path.join(A.P(base).work, 'thumbs', key.replace(/[^\w.-]/g, '_'));
+      if (!fs.existsSync(cache)) { fs.mkdirSync(path.dirname(cache), { recursive: true }); await sharp(file).rotate().resize(w, w, { fit: 'inside' }).jpeg({ quality: 82 }).toFile(cache); }
+      return send(res, 200, fs.readFileSync(cache), 'image/jpeg');
+    }
+    if (req.method === 'POST' && u.pathname === '/api/settings') {
+      const b = await readBody(req); const base = checkBase(b.base); const a = A.loadAlbum(base);
+      const before = JSON.stringify([a.theme, a.trip.language, a.openerTitle]);
+      for (const k of ['theme', 'totalPages', 'openerTitle', 'contentsVariant']) if (b[k] !== undefined) a[k] = b[k];
+      if (b.trip) Object.assign(a.trip, b.trip);
+      A.saveAlbum(base, a);
+      const changed = before !== JSON.stringify([a.theme, a.trip.language, a.openerTitle]);
+      const job = changed && b.rerender !== false ? await startStep('render', base, {}) : null;
+      return send(res, 200, { ok: true, rerenderJob: job && job.id });
+    }
+    if (req.method === 'POST' && u.pathname === '/api/plan-file') {      // TravelEZ export file chosen in the browser (contents sent as text)
+      const b = await readBody(req); const base = checkBase(b.base);
+      let json; try { json = JSON.parse(String(b.text || '').replace(/^\uFEFF/, '')); } catch (e) { throw new Error(`"${b.name}" is not a JSON file: ${e.message}`); }
+      return send(res, 200, applyPlan(base, normalize(json), { planFile: String(b.name || 'trip plan.json') }));
+    }
+    if (req.method === 'POST' && u.pathname === '/api/plan') {
+      const b = await readBody(req); const base = checkBase(b.base);
+      const job = newJob('Load TravelEZ plan', base);
+      runProc(job, process.execPath, ['cli/ez.js', 'fetch-plan', base, b.url]).then((c) => finish(job, c ? 'failed' : 'done'));
+      return send(res, 200, { job: job.id });
+    }
+    if (req.method === 'POST' && u.pathname === '/api/run') {
+      const b = await readBody(req); const base = checkBase(b.base); remember(base);
+      const job = await startStep(b.step, base, b); return send(res, 200, { job: job.id });
+    }
+    if (u.pathname === '/api/check') { const base = checkBase(u.searchParams.get('base')); return send(res, 200, validate(base)); }
+    if (req.method === 'POST' && u.pathname === '/api/fix') {         // fix one problem: plain re-render when possible, else the step's skill (+ the user's note)
+      const b = await readBody(req); const base = checkBase(b.base); const f = b.fix || {}; const note = String(b.note || '').trim();
+      if (f.cli && !note) {
+        const job = newJob(f.label || 'Fix', base); const a = [...f.cli]; const cmd = a.shift();
+        if (!['day', 'highlight', 'contents', 'covers', 'render-all'].includes(cmd)) throw new Error('unknown fix');
+        runProc(job, process.execPath, ['cli/ez.js', cmd, base, ...a.map(String)]).then((c) => {
+          try { const r = validate(base); log(job, `Album check: ${r.errors} errors, ${r.warnings} warnings`); } catch (_) {}
+          finish(job, c ? 'failed' : 'done');
+        });
+        return send(res, 200, { job: job.id });
+      }
+      if (!STEPS[f.step] || STEPS[f.step].run) throw new Error('choose what to fix');
+      const job = await startStep(f.step, base, { day: f.day, note }); return send(res, 200, { job: job.id });
+    }
+    if (req.method === 'POST' && u.pathname === '/api/export') {
+      const b = await readBody(req); const base = checkBase(b.base); const job = newJob('Share folder', base);
+      runProc(job, process.execPath, ['cli/ez.js', 'export', base, ...(b.print ? ['--print'] : []), ...(b.zip === false ? ['--no-zip'] : [])]).then((c) => finish(job, c ? 'failed' : 'done'));
+      return send(res, 200, { job: job.id });
+    }
+    if (req.method === 'POST' && u.pathname === '/api/reveal') {      // open a folder of this trip in the file manager
+      const b = await readBody(req); const base = checkBase(b.base); const p = path.resolve(base, b.path || '.');
+      if (!knownBase(p) || !fs.existsSync(p)) throw new Error('not found');
+      const [cmd, ...a] = process.platform === 'win32' ? ['explorer.exe', p] : process.platform === 'darwin' ? ['open', p] : ['xdg-open', p];
+      spawn(cmd, a, { detached: true, stdio: 'ignore' }).unref(); return send(res, 200, { ok: true });
+    }
+    if (u.pathname === '/album') {          // live album viewer (same page as the share export, images served by /img)
+      const base = checkBase(u.searchParams.get('base')); const q = (p, w) => `/img?base=${encodeURIComponent(base)}&p=${encodeURIComponent('Book/' + p.file)}&w=${w}&v=${fs.statSync(path.join(A.P(base).book, p.file)).mtimeMs | 0}`;
+      return send(res, 200, viewerHtml(albumData(base, (p) => ({ src: q(p, 2000), thumb: q(p, 440) }))), 'text/html; charset=utf-8');
+    }
+    if (req.method === 'POST' && u.pathname === '/api/choose') {
+      const b = await readBody(req); const base = checkBase(b.base);
+      const job = newJob(`Use ${b.kind} ${b.id}`, base);
+      if (b.kind === 'contents') { const a = A.loadAlbum(base); a.contentsVariant = b.id; A.saveAlbum(base, a); runProc(job, process.execPath, ['cli/ez.js', 'contents', base]).then((c) => finish(job, c ? 'failed' : 'done')); }
+      else { const c = A.loadCovers(base); c[b.kind === 'front' ? 'chosenFront' : 'chosenBack'] = b.id; A.saveCovers(base, c); runProc(job, process.execPath, ['cli/ez.js', 'covers', base]).then((x) => finish(job, x ? 'failed' : 'done')); }
+      return send(res, 200, { job: job.id });
+    }
+    const m = /^\/api\/jobs\/(\d+)(\/stream)?$/.exec(u.pathname);
+    if (m) {
+      const job = jobs.get(+m[1]); if (!job) return send(res, 404, { error: 'no job' });
+      if (!m[2]) return send(res, 200, { ...job, listeners: undefined });
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+      for (const l of job.log) res.write(`data: ${JSON.stringify({ line: l })}\n\n`);
+      if (job.status !== 'running') { res.write(`data: ${JSON.stringify({ status: job.status })}\n\n`); return res.end(); }
+      job.listeners.add(res); req.on('close', () => job.listeners.delete(res)); return;
+    }
+    send(res, 404, { error: 'not found' });
+  } catch (e) { send(res, 400, { error: e.message }); }
+});
+
+server.listen(PORT, '127.0.0.1', () => console.log(`EZ Album running at http://localhost:${PORT}`));

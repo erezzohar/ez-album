@@ -1,0 +1,9 @@
+node_modules/
+.env
+.env.*
+*.log
+.claude/settings.local.json
+# trip data never belongs here
+_ezalbum/
+*_Album/
+*_Album.zip

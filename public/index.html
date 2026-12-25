@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EZ Album</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <div class="brand">EZ&nbsp;Album <span>trip photos → photo book</span></div>
+  <form id="open" class="open">
+    <button type="button" id="browseBtn" class="primary">Browse…</button>
+    <input id="base" list="recent" placeholder="Choose the trip photo folder (Browse…) or paste its path and press Enter" spellcheck="false" required>
+    <datalist id="recent"></datalist>
+    <span id="openInfo" class="openinfo"></span>
+  </form>
+</header>
+
+<main id="app" hidden>
+  <section class="panel trip">
+    <h2>Trip</h2>
+    <div class="grid2">
+      <label>Title <input id="t-title" placeholder="e.g. Georgia 2025 — filled by step 4 or the plan"></label>
+      <label>Title in album language <input id="t-titleLocal" dir="auto" placeholder="שם הטיול"></label>
+      <label><span>Start <small class="hint">(optional)</small></span><input id="t-start" type="date"><small id="startHint" class="hint"></small></label>
+      <label><span>End <small class="hint">(optional)</small></span><input id="t-end" type="date"><small id="endHint" class="hint"></small></label>
+      <label>Travellers <input id="t-travellers" type="number" min="1"></label>
+      <label>Kilometres <input id="t-km" type="number" min="0"></label>
+      <label>Album language
+        <select id="t-language"><option value="he">Hebrew (right to left)</option><option value="en">English</option></select></label>
+      <label><span>Maximum pages <small class="hint">(optional)</small></span><input id="totalPages" type="number" min="20" max="400" placeholder="automatic — as many as needed"><small id="pagesNow" class="hint"></small></label>
+      <label>Day page titles
+        <select id="openerTitle"><option value="title">English title</option><option value="local">Album language</option><option value="both">Both</option></select></label>
+    </div>
+    <label class="wide">Introduction text <textarea id="t-intro" dir="auto" rows="3" placeholder="Written by the contents step; edit freely"></textarea></label>
+    <div class="row">
+      <label class="file grow"><span>TravelEZ trip plan <small class="hint">(the JSON file exported from TravelEZ)</small></span>
+        <span class="filepick"><button id="planBtn" type="button">Choose plan file…</button><span id="planName" class="hint">No plan loaded</span></span>
+        <input id="planFile" type="file" accept=".json,application/json" hidden>
+      </label>
+      <button id="saveTrip" type="button" class="primary">Save</button>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Album style</h2>
+    <div id="themes" class="themes"></div>
+  </section>
+
+  <section class="panel">
+    <h2>Build the album</h2>
+    <ol id="steps" class="steps"></ol>
+  </section>
+
+  <section class="panel" id="checkPanel">
+    <div class="panel-head"><h2>Check album</h2><span id="checkSum" class="checksum"></span>
+      <label class="inline"><input type="checkbox" id="showNotes"> show notes</label>
+      <button type="button" id="checkBtn">Check again</button></div>
+    <ul id="issues" class="issues"></ul>
+    <div class="askfix">
+      <b>Ask for a specific change</b>
+      <div class="row">
+        <select id="askStep"><option value="pages">Day pages</option><option value="select">Selected photos</option><option value="highlights">Highlight</option><option value="contents">Introduction &amp; contents</option><option value="covers">Covers</option></select>
+        <select id="askDay"></select>
+        <input id="askNote" class="grow" dir="auto" placeholder="e.g. use the horses photo on the opening page · the title should mention Truso · remove the page with the dog">
+        <button type="button" id="askBtn" class="primary">Fix</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>View &amp; share</h2>
+    <div class="row share">
+      <button type="button" id="viewBtn" class="primary">Open album viewer</button>
+      <span class="sep"></span>
+      <label class="inline"><input type="checkbox" id="expZip" checked> also make a .zip to send</label>
+      <label class="inline"><input type="checkbox" id="expPrint"> include print-quality pages (300 dpi, large)</label>
+      <button type="button" id="exportBtn">Create share folder</button>
+    </div>
+    <div id="exportInfo" class="hint"></div>
+  </section>
+
+  <section class="panel">
+    <nav id="tabs" class="tabs"></nav>
+    <div id="view"></div>
+  </section>
+</main>
+
+<aside id="jobs" class="jobs" hidden>
+  <div class="jobs-head"><b id="jobTitle"></b><span id="jobStatus"></span><button id="jobClose" type="button">×</button></div>
+  <pre id="jobLog"></pre>
+</aside>
+<div id="picker" class="picker-bg" hidden>
+  <div class="picker" role="dialog" aria-label="Choose the trip folder">
+    <div class="picker-head"><b>Choose the trip folder</b><button type="button" id="pickClose" aria-label="Close">×</button></div>
+    <div class="picker-body">
+      <nav id="pickPlaces" class="places"></nav>
+      <div class="pick-main">
+        <div id="pickCrumbs" class="crumbs"></div>
+        <ul id="pickList" class="dirlist"></ul>
+      </div>
+    </div>
+    <div class="picker-foot"><span id="pickInfo"></span><button type="button" id="pickUse" class="primary" disabled>Use this folder</button></div>
+  </div>
+</div>
+<div id="lightbox" hidden><img alt=""></div>
+<script src="/static/app.js"></script>
+</body>
+</html>
