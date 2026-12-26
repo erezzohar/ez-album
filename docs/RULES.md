@@ -10,6 +10,7 @@ These come from building the Iceland 2026 album by hand. Every skill follows the
 ## Where things are
 - Trip base folder: `<base>` (given as the skill argument). Day folders `DayNN_YYYY-MM-DD`, each with `selected/`.
 - Project data: `<base>/_ezalbum/album.json` (trip + days), `<base>/_ezalbum/days/DayNN.json` (one per day: `highlight`, `description`, `pages`), `<base>/_ezalbum/covers.json`. Scratch: `<base>/_ezalbum/work/`.
+- Colours: `album.json` → `themeOverrides` (`bg`, `text`, `muted`, `accent`, `rule`) changes the theme for this album; in `DayNN.json`, `bg` sets the background of all the day's pages, `openerBg` only the opening page, and a page's own `bg` only that page (hex colours, e.g. `#f4eee2`).
 - Outputs: `<base>/Highlights/`, `<base>/Book/` (pNNN_*.jpg), `<base>/Covers/`.
 - Tool: `node cli/ez.js <command>` from the EZ Album app folder (run `node cli/ez.js help`). Photo paths inside specs are relative to `<base>`, e.g. `Day03_2026-09-17/selected/IMG_1913.JPEG`, optionally with a focus point `@fx,fy` (0..1, the point kept centred when a cell crops the photo).
 - Run every `node cli/ez.js …` command on its own, as a single plain command in Bash or PowerShell, from the EZ Album app folder. Do not chain it with `;`, `&&` or `|`, or with `cd`/`Get-ChildItem`: only a bare `node …` command is pre-approved, and anything else is blocked in the app's non-interactive runs. Use Read/Glob/Grep to look at files and folders.

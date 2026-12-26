@@ -38,6 +38,8 @@ const HELP = `EZ Album CLI  (node cli/ez.js <command> ...)
   render-all <base>                               Re-render everything (after a theme or language change).
   preview <out.jpg> <file>... [--height N] [--rtl]   Strip of rendered pages (rtl = later page first).
   themes                                          List the album themes.
+  share-lan <base> [--port 8080] [--minutes N]    Let other computers on your home network open the share folder
+                                                  (http://<this-pc>:8080/) until Ctrl+C or N minutes.
   check <base>                                    Check the album for missing or out-of-date parts (exit 1 if errors).
   export <base> [--print] [--no-zip]              Share folder <base>/<Title>_Album (viewer + pages) and a .zip of it;
                                                   --print adds the full 300 dpi pages for a print shop.
@@ -263,6 +265,12 @@ async function main() {
     case 'export': {
       const base = path.resolve(args.shift()); const print = bool('--print'); const zip = !bool('--no-zip');
       const r = await require('../lib/export').exportAlbum(base, { print, zip, log: console.log }); return out(r);
+    }
+    case 'share-lan': {
+      const base = path.resolve(args.shift()); const port = +(flag('--port') || 8080); const minutes = +(flag('--minutes') || 0);
+      const dir = fs.readdirSync(base).map((f) => path.join(base, f)).find((f) => f.endsWith('_Album') && fs.existsSync(path.join(f, '.ezalbum-export')));
+      if (!dir) throw new Error('No share folder yet. Create it first: node cli/ez.js export "' + base + '"');
+      require('../lib/lanshare').serveFolder(dir, { port, minutes }); return new Promise(() => {});
     }
     case 'themes': return out(Object.entries(THEMES).map(([k, t]) => ({ id: k, name: t.name, description: t.description })));
     case undefined: case 'help': case '--help': return out(HELP);

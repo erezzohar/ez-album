@@ -34,6 +34,7 @@ function runProc(job, cmd, args, opts = {}) {
   return new Promise((resolve) => {
     log(job, `$ ${cmd} ${args.map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ')}`);
     const p = spawn(cmd, args, { cwd: APP, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], ...opts });   // no stdin: claude -p would wait for it
+    job.procs = job.procs || new Set(); job.procs.add(p); p.on('close', () => job.procs.delete(p));
     let buf = '';
     const onData = (d) => {
       buf += d.toString('utf8'); let i;
@@ -46,9 +47,9 @@ function runProc(job, cmd, args, opts = {}) {
 }
 
 // Claude Code headless: the skills live in this app's .claude/skills, so claude runs with cwd = app folder.
+const CLAUDE_TOOLS = ['--allowedTools', 'Bash(node:*)', 'PowerShell(node:*)', 'Read', 'Write', 'Edit', 'Glob', 'Grep'];
 function runClaude(job, prompt, base) {
-  const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits', '--add-dir', base,
-    '--allowedTools', 'Bash(node:*)', 'PowerShell(node:*)', 'Read', 'Write', 'Edit', 'Glob', 'Grep'];
+  const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits', '--add-dir', base, ...CLAUDE_TOOLS];
   const parse = (line) => {
     if (!line.trim()) return;
     let ev; try { ev = JSON.parse(line); } catch (_) { return log(job, line); }
@@ -117,6 +118,66 @@ async function startStep(step, base, opts) {
     } catch (e) { log(job, 'ERROR: ' + e.message); finish(job, 'failed'); }
   })();
   return job;
+}
+
+// ---------- chat ("Ask Claude"): one Claude Code session per conversation, continued with --resume ----------
+// Conversations are kept in <base>/_ezalbum/chats/<id>.json (on this computer only).
+const chatDir = (base) => path.join(A.P(base).root, 'chats');
+const chatFile = (base, id) => { if (!/^[a-z0-9]+$/.test(id)) throw new Error('bad chat id'); return path.join(chatDir(base), id + '.json'); };
+const loadChat = (base, id) => A.readJson(chatFile(base, id), null);
+const saveChat = (base, c) => { c.updated = Date.now(); A.writeJson(chatFile(base, c.id), c); };
+function listChats(base) {
+  if (!fs.existsSync(chatDir(base))) return [];
+  return fs.readdirSync(chatDir(base)).filter((f) => f.endsWith('.json')).map((f) => { try { const c = A.readJson(path.join(chatDir(base), f)); return { id: c.id, title: c.title, updated: c.updated, turns: c.messages.filter((m) => m.role === 'user').length, cost: c.cost || 0 }; } catch (_) { return null; } })
+    .filter(Boolean).sort((a, b) => b.updated - a.updated);
+}
+const chatBusy = new Map();   // base -> job: one answer at a time per album (they edit the same files)
+function stepText(c) {
+  const i = c.input || {}; const f = (p) => String(p || '').split(/[\\/]/).pop();
+  if (c.name === 'Bash' || c.name === 'PowerShell') return 'Ran ' + String(i.command || '').replace(/^node cli\/ez\.js /, '').replace(/"[^"]*[\\/]([^"\\/]+)"/g, '$1').slice(0, 140);
+  if (c.name === 'Read') return 'Looked at ' + f(i.file_path);
+  if (c.name === 'Edit' || c.name === 'Write') return 'Changed ' + f(i.file_path);
+  if (c.name === 'Glob' || c.name === 'Grep') return 'Searched ' + String(i.pattern || '').slice(0, 60);
+  if (c.name === 'Skill') return 'Loaded the album instructions';
+  return c.name;
+}
+function chatTurn(base, chatId, text, context) {
+  if (chatBusy.has(base)) throw new Error('Claude is still working on the previous message.');
+  const c = (chatId && loadChat(base, chatId)) || { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), title: text.replace(/\s+/g, ' ').slice(0, 70), created: Date.now(), sessionId: null, cost: 0, messages: [] };
+  c.messages.push({ role: 'user', text, context: context || '', at: Date.now() });
+  const msg = { role: 'assistant', text: '', steps: [], status: 'running', at: Date.now() }; c.messages.push(msg); saveChat(base, c);
+  const where = context ? `[The user is looking at: ${context}]` : '';
+  const prompt = c.sessionId ? `${where}\n${text}` : `/ez-album-chat ${base} ${where}\n\nRequest: ${text}`;
+  const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits', '--add-dir', base, ...CLAUDE_TOOLS, ...(c.sessionId ? ['--resume', c.sessionId] : [])];
+  const job = newJob('Chat', base); job.events = []; chatBusy.set(base, job);
+  const emit = (o) => { job.events.push(o); for (const s of job.listeners) s.write(`data: ${JSON.stringify({ chat: o })}\n\n`); };
+  let lastSay = null;
+  const parse = (line) => {
+    if (!line.trim()) return; let ev; try { ev = JSON.parse(line); } catch (_) { return; }
+    if (ev.session_id && !c.sessionId) c.sessionId = ev.session_id;
+    if (ev.type === 'assistant' && ev.message && ev.message.content) {
+      for (const x of ev.message.content) {
+        if (x.type === 'text' && x.text.trim()) { lastSay = x.text.trim(); const st = { kind: 'say', text: lastSay }; msg.steps.push(st); emit({ type: 'step', step: st }); }
+        if (x.type === 'tool_use') { const st = { kind: 'tool', text: stepText(x) }; msg.steps.push(st); emit({ type: 'step', step: st }); }
+      }
+    } else if (ev.type === 'result') {
+      msg.text = (ev.result || lastSay || '').trim(); msg.cost = ev.total_cost_usd || 0; c.cost = (c.cost || 0) + msg.cost;
+      if (ev.is_error) msg.status = 'error';
+      if (msg.steps.length && msg.steps[msg.steps.length - 1].kind === 'say' && msg.steps[msg.steps.length - 1].text === msg.text) msg.steps.pop();   // the answer itself is not a step
+    }
+  };
+  runProc(job, process.env.EZALBUM_CLAUDE || 'claude', args, { parse }).then((code) => {
+    if (msg.status === 'running') msg.status = job.stopped ? 'stopped' : code === 0 ? 'done' : 'error';
+    if (!msg.text) msg.text = job.stopped ? 'Stopped.' : msg.status === 'error' ? 'Something went wrong — see the steps.' : '';
+    saveChat(base, c); chatBusy.delete(base);
+    emit({ type: 'done', message: msg, chatId: c.id, cost: c.cost });
+    finish(job, msg.status === 'done' ? 'done' : 'failed');
+  });
+  return { chatId: c.id, job: job.id };
+}
+function stopJob(job) {
+  job.stopped = true;
+  for (const p of job.procs || []) { try { if (process.platform === 'win32') spawn('taskkill', ['/pid', String(p.pid), '/T', '/F'], { windowsHide: true }); else p.kill('SIGTERM'); } catch (_) {} }
 }
 
 // ---------- state for the UI ----------
@@ -233,12 +294,23 @@ const server = http.createServer(async (req, res) => {
       const b = await readBody(req); const base = checkBase(b.base); remember(base);
       const job = await startStep(b.step, base, b); return send(res, 200, { job: job.id });
     }
+    if (u.pathname === '/api/chats') { const base = checkBase(u.searchParams.get('base')); return send(res, 200, { chats: listChats(base), busy: chatBusy.has(base) ? chatBusy.get(base).id : null }); }
+    if (u.pathname === '/api/chat' && req.method === 'GET') { const base = checkBase(u.searchParams.get('base')); const c = loadChat(base, u.searchParams.get('id') || ''); if (!c) return send(res, 404, { error: 'no chat' }); return send(res, 200, c); }
+    if (u.pathname === '/api/chat' && req.method === 'POST') {
+      const b = await readBody(req); const base = checkBase(b.base); const text = String(b.text || '').trim().slice(0, 4000);
+      if (!text) throw new Error('empty message');
+      return send(res, 200, chatTurn(base, b.chatId || null, text, String(b.context || '').slice(0, 300)));
+    }
+    if (u.pathname === '/api/chat/delete' && req.method === 'POST') {
+      const b = await readBody(req); const base = checkBase(b.base); const f = chatFile(base, String(b.id || ''));
+      if (fs.existsSync(f)) fs.unlinkSync(f); return send(res, 200, { ok: true });
+    }
     if (u.pathname === '/api/check') { const base = checkBase(u.searchParams.get('base')); return send(res, 200, validate(base)); }
     if (req.method === 'POST' && u.pathname === '/api/fix') {         // fix one problem: plain re-render when possible, else the step's skill (+ the user's note)
       const b = await readBody(req); const base = checkBase(b.base); const f = b.fix || {}; const note = String(b.note || '').trim();
       if (f.cli && !note) {
         const job = newJob(f.label || 'Fix', base); const a = [...f.cli]; const cmd = a.shift();
-        if (!['day', 'highlight', 'contents', 'covers', 'render-all'].includes(cmd)) throw new Error('unknown fix');
+        if (!['day', 'highlight', 'contents', 'covers', 'render-all', 'export'].includes(cmd)) throw new Error('unknown fix');
         runProc(job, process.execPath, ['cli/ez.js', cmd, base, ...a.map(String)]).then((c) => {
           try { const r = validate(base); log(job, `Album check: ${r.errors} errors, ${r.warnings} warnings`); } catch (_) {}
           finish(job, c ? 'failed' : 'done');
@@ -270,12 +342,15 @@ const server = http.createServer(async (req, res) => {
       else { const c = A.loadCovers(base); c[b.kind === 'front' ? 'chosenFront' : 'chosenBack'] = b.id; A.saveCovers(base, c); runProc(job, process.execPath, ['cli/ez.js', 'covers', base]).then((x) => finish(job, x ? 'failed' : 'done')); }
       return send(res, 200, { job: job.id });
     }
+    const st = /^\/api\/jobs\/(\d+)\/stop$/.exec(u.pathname);
+    if (st && req.method === 'POST') { const job = jobs.get(+st[1]); if (job && job.status === 'running') stopJob(job); return send(res, 200, { ok: true }); }
     const m = /^\/api\/jobs\/(\d+)(\/stream)?$/.exec(u.pathname);
     if (m) {
       const job = jobs.get(+m[1]); if (!job) return send(res, 404, { error: 'no job' });
-      if (!m[2]) return send(res, 200, { ...job, listeners: undefined });
+      if (!m[2]) return send(res, 200, { ...job, listeners: undefined, procs: undefined });
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
-      for (const l of job.log) res.write(`data: ${JSON.stringify({ line: l })}\n\n`);
+      if (job.events) for (const e of job.events) res.write(`data: ${JSON.stringify({ chat: e })}\n\n`);
+      else for (const l of job.log) res.write(`data: ${JSON.stringify({ line: l })}\n\n`);
       if (job.status !== 'running') { res.write(`data: ${JSON.stringify({ status: job.status })}\n\n`); return res.end(); }
       job.listeners.add(res); req.on('close', () => job.listeners.delete(res)); return;
     }

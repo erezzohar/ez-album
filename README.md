@@ -17,12 +17,21 @@ Three album styles (switch any time; the whole book re-renders): **Classic** (wh
 (right-to-left, layouts mirrored) or **English**; place names always keep their original spelling.
 Page size 29.1 × 21 cm landscape at 300 dpi by default (`album.json` → `page`).
 
+## Ask Claude (chat)
+
+The **Ask Claude** button opens a chat beside the album. Ask for changes the way you would ask a designer: "make the first photo on this page bigger", "remove the dog photo from Day 8", "change this page's background to white", "switch to the Modern style", "rewrite the Day 3 description". Claude edits the album files, re-renders only what changed, checks the result, and the viewer refreshes.
+- Claude knows which pages are open in the album viewer, so "this page" works (the chip above the message box; click × to not send it).
+- Each conversation is a Claude Code session (`claude -p`, continued with `--resume`), run by the `ez-album-chat` skill. Conversations are kept in `<base>/_ezalbum/chats/` and listed under **Chats**. Every answer shows its steps and cost, and can be stopped.
+- Album colours: `themeOverrides` in `album.json` (whole album), `bg` / `openerBg` in a day's file, or `bg` on a single page.
+
 ## Check, fix and share
 
 - **Check album** (`node cli/ez.js check <base>`) compares what every step should have produced with what is on disk: days with no selected photos, missing or out-of-date highlights, day pages not laid out or not rendered, page numbers that don't match the plan, photos used on pages that no longer exist, contents rendered before titles/highlights changed, covers not chosen, and more. The app runs it after every step and shows the problems in the step list and the job log.
 - Every problem has a **Fix** button. Plain re-renders run without Claude; everything else runs the step's skill for that day. Type in the box next to it (or in *Ask for a specific change*) to tell Claude exactly what you want, e.g. "use the horses photo on the opening page"; the skill then changes only that.
 - **Open album viewer** shows the finished book as spreads (right-to-left for Hebrew) with a contents sidebar, page grid, keyboard/swipe navigation and a single-page mode for phones.
 - **Create share folder** (`node cli/ez.js export <base> [--print] [--no-zip]`) writes `<base>/<Title>_Album/`: `index.html` (the viewer, works offline by double-click), `pages/` (2000 px), `thumbs/`, and optionally `print/` (the 300 dpi pages for a print shop), plus a `.zip` of it to send. Only rendered pages go in: no original photos, no project data, no file paths.
+
+- **Share at home** (`node cli/ez.js share-lan <base> [--port 8080] [--minutes N]`) serves the share folder read-only to other computers on the same home network (`http://<this-pc-ip>:8080/`) until Ctrl+C. Windows may ask to allow Node.js on private networks.
 
 Why a check is needed: Claude Code ends a run with "success" even when it could not do the work (for example a blocked command); it says so only in its message. The app therefore checks the outputs itself after each step instead of trusting the exit code.
 
