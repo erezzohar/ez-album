@@ -91,3 +91,15 @@ the same viewer as the app and the share folder.
 - Local test against the emulators: serve `site/` with `firebase emulators:start --only hosting` and open
   `http://127.0.0.1:5000/?emu=1`; run the auth (9099), Firestore (8085) and Storage (9198) emulators from
   the TravelEZ repo so its rules apply.
+
+## Builder on the website
+
+The builder's screens are also served by the website at `/build` (`travelez-album.web.app/build`); the work still
+runs on your computer. `npm start` (or, for anyone, `npx github:erezzohar/ez-album`) starts EZ Album as a local
+helper on `http://localhost:4510` and opens the builder. The first time on a browser, `http://localhost:4510/pair`
+hands the website the pairing token (saved in `~/.ezalbum-token`). `npm stop` stops the helper.
+
+The helper answers only its own page and the EZ Album website (Origin check); the website must also send the
+pairing token. Other websites are refused, so a page you visit can't start runs or read your folders.
+For local testing of the site: `EZALBUM_DEV_ORIGIN=http://127.0.0.1:5000 EZALBUM_SITE=http://127.0.0.1:5000 npm start`.
+The local page `http://localhost:4510` keeps working as before.

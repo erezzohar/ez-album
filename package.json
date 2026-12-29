@@ -1,13 +1,14 @@
 {
   "name": "ez-album",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "EZ Album - turn a trip's photo folder into a print-ready photo book (day folders, best-shot selection, highlights, contents, day pages, covers)",
   "private": true,
   "main": "server.js",
   "scripts": {
-    "start": "node server.js",
+    "start": "node bin/ez-album.js",
     "site:build": "node site/build.js",
-    "site:deploy": "node site/build.js && cd site && firebase deploy --only hosting"
+    "site:deploy": "node site/build.js && cd site && firebase deploy --only hosting",
+    "stop": "node bin/ez-album.js stop"
   },
   "engines": {
     "node": ">=15"
@@ -16,5 +17,8 @@
     "exifr": "^7.1.3",
     "heic-decode": "^2.1.0",
     "sharp": "^0.32.6"
+  },
+  "bin": {
+    "ez-album": "bin/ez-album.js"
   }
 }

@@ -1,0 +1,15 @@
+html.gated body > :not(#gate){display:none !important}
+.gate{position:fixed;inset:0;overflow:auto;background:#f6f7fb;color:#1f2430;font:15px/1.55 "Segoe UI",system-ui,-apple-system,sans-serif;z-index:100;display:flex;justify-content:center;padding:40px 20px}
+.gate[hidden]{display:none}
+.gate-card{max-width:640px;width:100%;background:#fff;border:1px solid #e5e7eb;border-radius:18px;padding:28px 30px;height:max-content}
+.gate h1{font:600 26px/1.25 Georgia,serif;margin:8px 0 6px}.gate h3{font-size:16px;margin:22px 0 6px}.gate .muted{color:#6b7280;margin:0}
+.gate-back{color:#6b7280;text-decoration:none;font-size:14px}
+.gate-status{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:18px;padding:12px 14px;border-radius:12px;background:#f0f3f9}
+.gate-status .dot{width:10px;height:10px;border-radius:50%;background:#d9a066;animation:pulse 1.4s infinite}.gate-status.unpaired .dot{background:#1b2a4a;animation:none}.gate-status.old .dot{background:#b42318;animation:none}
+@keyframes pulse{50%{opacity:.3}}
+.gate-btn{margin-inline-start:auto;background:#1b2a4a;color:#fff;text-decoration:none;border-radius:999px;padding:7px 16px;font-weight:600}
+.gate ol{padding-inline-start:20px;margin:0}.gate li{margin:8px 0}.gate a{color:#1b2a4a}
+.cmd{display:flex;gap:8px;align-items:center;margin-top:6px;background:#1d1f23;color:#e8e6e3;border-radius:10px;padding:8px 8px 8px 14px;direction:ltr}
+.cmd code{flex:1;font:14px Consolas,Menlo,monospace}.cmd button{font:inherit;font-size:13px;border:0;border-radius:8px;padding:5px 12px;cursor:pointer;background:#33363c;color:#fff}
+.gate code{font-family:Consolas,Menlo,monospace}
+.gate .gate-btn{color:#fff}

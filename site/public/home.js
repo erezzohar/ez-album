@@ -10,7 +10,7 @@ const STR = {
     email: 'Email', pass: 'Password', mine: 'My albums', publish: 'Publish an album', empty: 'No albums yet. When someone publishes an album for a trip you are part of, it shows up here.',
     pages: 'pages', out: 'Sign out', build: 'Build an album from your own photos',
     buildSub: 'EZ Album picks the best photos of each day, lays out the pages and writes the captions. It runs on your computer with your own Claude account; only finished pages are published, and only to the trip’s members.',
-    steps: ['Install Node.js and Claude Code, and sign in to Claude.', 'Coming soon: start EZ Album on your computer with one command.', 'Choose your trip’s photo folder, build the book, then Publish to TravelEZ.'],
+    steps: ['Install Node.js and Claude Code, and sign in to Claude.', 'Start EZ Album on your computer with one command (the builder shows it).', 'Open the builder, choose your trip’s photo folder, build the book, then Publish to TravelEZ.'], open: 'Open the builder',
     foot: 'EZ Album is part of TravelEZ. Albums are private to each trip’s members.', reset: 'A password reset email was sent.', lang: 'עברית',
   },
   he: {
@@ -20,7 +20,7 @@ const STR = {
     email: 'אימייל', pass: 'סיסמה', mine: 'האלבומים שלי', publish: 'פרסום אלבום', empty: 'עדיין אין אלבומים. כשמישהו יפרסם אלבום לטיול שאתם משתתפים בו, הוא יופיע כאן.',
     pages: 'עמודים', out: 'התנתקות', build: 'בניית אלבום מהתמונות שלכם',
     buildSub: 'EZ Album בוחר את התמונות הטובות של כל יום, מעמד את העמודים וכותב את הכיתובים. הוא רץ על המחשב שלכם עם חשבון Claude שלכם; רק העמודים המוכנים מתפרסמים, ורק למשתתפי הטיול.',
-    steps: ['התקינו Node.js ו-Claude Code, והתחברו ל-Claude.', 'בקרוב: הפעלת EZ Album במחשב בפקודה אחת.', 'בחרו את תיקיית התמונות של הטיול, בנו את הספר ופרסמו ל-TravelEZ.'],
+    steps: ['התקינו Node.js ו-Claude Code, והתחברו ל-Claude.', 'הפעילו את EZ Album במחשב בפקודה אחת (הבונה מציג אותה).', 'פתחו את הבונה, בחרו את תיקיית התמונות של הטיול, בנו את הספר ופרסמו ל-TravelEZ.'], open: 'פתיחת הבונה',
     foot: 'EZ Album הוא חלק מ-TravelEZ. האלבומים פרטיים למשתתפי כל טיול.', reset: 'נשלח אימייל לאיפוס סיסמה.', lang: 'English',
   },
 };
@@ -29,7 +29,7 @@ let T = STR.en;
 function texts() {
   T = he ? STR.he : STR.en;
   document.documentElement.lang = he ? 'he' : 'en'; document.documentElement.dir = he ? 'rtl' : 'ltr';
-  const set = { tHero: 'hero', tSub: 'sub', tSignin: 'signin', tSigninSub: 'signinSub', tGoogle: 'google', tApple: 'apple', tOr: 'or', tEmailBtn: 'emailBtn', forgot: 'forgot', tMine: 'mine', pubBtn: 'publish', empty: 'empty', outBtn: 'out', tBuild: 'build', tBuildSub: 'buildSub', tFoot: 'foot', langBtn: 'lang' };
+  const set = { tHero: 'hero', tSub: 'sub', tSignin: 'signin', tSigninSub: 'signinSub', tGoogle: 'google', tApple: 'apple', tOr: 'or', tEmailBtn: 'emailBtn', forgot: 'forgot', tMine: 'mine', pubBtn: 'publish', empty: 'empty', outBtn: 'out', tBuild: 'build', tBuildSub: 'buildSub', tFoot: 'foot', langBtn: 'lang', openBuild: 'open' };
   for (const [id, k] of Object.entries(set)) $(id).textContent = T[k];
   $('email').placeholder = T.email; $('pass').placeholder = T.pass;
   $('tSteps').replaceChildren(...T.steps.map((s) => Object.assign(document.createElement('li'), { textContent: s })));

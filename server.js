@@ -17,6 +17,21 @@ const { normalize, applyPlan } = require('./lib/tripplan');
 const PORT = +process.env.EZALBUM_PORT || 4510;
 const APP = __dirname;
 const CFG_FILE = path.join(os.homedir(), '.ezalbum.json');
+const VERSION = require('./package.json').version;
+
+// ---------- who may talk to this server ----------
+// The app's own page (http://localhost:PORT) and the EZ Album website. The website must also send the pairing
+// token, which only reaches it through this computer (GET /pair redirects to the website with it). Every other
+// website is refused, so a page you happen to visit can't start runs, read your folders or open files.
+const SITE = process.env.EZALBUM_SITE || 'https://travelez-album.web.app';
+const SITE_ORIGINS = new Set(['https://travelez-album.web.app', 'https://album.travelez.app', ...(process.env.EZALBUM_DEV_ORIGIN ? [process.env.EZALBUM_DEV_ORIGIN] : [])]);
+const LOCAL_ORIGINS = new Set([`http://localhost:${PORT}`, `http://127.0.0.1:${PORT}`]);
+const TOKEN_FILE = path.join(os.homedir(), '.ezalbum-token');
+const TOKEN = (() => {
+  try { const t = fs.readFileSync(TOKEN_FILE, 'utf8').trim(); if (/^[a-f0-9]{48}$/.test(t)) return t; } catch (_) {}
+  const t = require('crypto').randomBytes(24).toString('hex'); fs.writeFileSync(TOKEN_FILE, t, { mode: 0o600 }); return t;
+})();
+const sameToken = (t) => typeof t === 'string' && t.length === TOKEN.length && require('crypto').timingSafeEqual(Buffer.from(t), Buffer.from(TOKEN));
 const cfg = () => A.readJson(CFG_FILE, { recent: [] });
 const remember = (base) => { const c = cfg(); c.recent = [base, ...c.recent.filter((b) => b !== base)].slice(0, 10); A.writeJson(CFG_FILE, c); };
 const knownBase = (p) => cfg().recent.some((b) => path.resolve(p).toLowerCase().startsWith(path.resolve(b).toLowerCase() + path.sep) || path.resolve(p).toLowerCase() === path.resolve(b).toLowerCase());
@@ -245,7 +260,25 @@ const server = http.createServer(async (req, res) => {
   const host = String(req.headers.host || '').toLowerCase();
   if (host !== `localhost:${PORT}` && host !== `127.0.0.1:${PORT}`) { res.writeHead(403); return res.end('forbidden'); }
   const u = new URL(req.url, `http://localhost:${PORT}`);
+  // browsers always send Origin on POSTs and on cross-site fetches; plain navigations and <img> loads have none
+  const origin = req.headers.origin;
+  if (origin && !LOCAL_ORIGINS.has(origin)) {
+    if (!SITE_ORIGINS.has(origin)) { res.writeHead(403); return res.end('forbidden'); }
+    res.setHeader('Access-Control-Allow-Origin', origin); res.setHeader('Vary', 'Origin');
+    if (req.method === 'OPTIONS') {      // CORS preflight (+ Chrome's private-network access check)
+      res.writeHead(204, { 'Access-Control-Allow-Methods': 'GET, POST', 'Access-Control-Allow-Headers': 'content-type, x-ez-token', 'Access-Control-Allow-Private-Network': 'true', 'Access-Control-Max-Age': '600' });
+      return res.end();
+    }
+    const paired = sameToken(req.headers['x-ez-token'] || u.searchParams.get('ezt'));
+    if (u.pathname === '/api/hello') return send(res, 200, { app: 'ez-album', version: VERSION, paired });
+    if (!paired) return send(res, 401, { error: 'not paired', paired: false });
+  }
   try {
+    if (u.pathname === '/api/hello') return send(res, 200, { app: 'ez-album', version: VERSION, paired: true });
+    if (u.pathname === '/pair') {        // hands the pairing token to the EZ Album website (never to another site)
+      res.writeHead(302, { Location: `${SITE}/build#pair=${TOKEN}`, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' }); return res.end();
+    }
+    if (req.method === 'POST' && u.pathname === '/api/quit' && !origin) { send(res, 200, { ok: true }); return setTimeout(() => process.exit(0), 100); }
     if (u.pathname === '/api/browse') {
       const p = u.searchParams.get('path');
       return send(res, 200, { places: quickPlaces(), ...(p ? browse(p) : { path: null, dirs: [] }) });
@@ -366,4 +399,5 @@ const server = http.createServer(async (req, res) => {
   } catch (e) { send(res, 400, { error: e.message }); }
 });
 
-server.listen(PORT, '127.0.0.1', () => console.log(`EZ Album running at http://localhost:${PORT}`));
+server.on('error', (e) => { console.error(e.code === 'EADDRINUSE' ? `Port ${PORT} is in use: EZ Album is probably already running.` : e.message); process.exit(1); });
+server.listen(PORT, '127.0.0.1', () => console.log(`EZ Album helper running at http://localhost:${PORT}\nOpen the builder: ${SITE}/build  (first time on this browser: http://localhost:${PORT}/pair)`));

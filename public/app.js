@@ -30,9 +30,15 @@ const ICONS = {
 };
 const icon = (name) => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('class', 'i'); const p = document.createElementNS('http://www.w3.org/2000/svg', 'path'); p.setAttribute('d', ICONS[name] || ''); s.append(p); return s; };
 const paintIcons = (root = document) => root.querySelectorAll('[data-icon]').forEach((el) => { if (!el.firstChild || el.firstChild.nodeName !== 'svg') el.prepend(icon(el.dataset.icon)); });
-const api = async (url, body) => { const r = await fetch(url, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}); const j = await r.json(); if (!r.ok) throw new Error(j.error || r.statusText); return j; };
-const img = (p, w = 360) => `/img?base=${encodeURIComponent(base)}&p=${encodeURIComponent(p)}&w=${w}&v=${S && S._v}`;
-const full = (p) => `/img?base=${encodeURIComponent(base)}&p=${encodeURIComponent(p)}&w=2400&v=${S && S._v}`;
+// Served by the local helper itself: relative URLs. Served by the EZ Album website: EZ_HELPER is the helper's address
+// and every call carries the pairing token (header, or ?ezt= where a header can't be set: EventSource).
+const HELPER = window.EZ_HELPER || '';
+const TOKEN = () => (HELPER ? localStorage.getItem('ezHelperToken') || '' : '');
+const at = (url) => HELPER + url;
+const atT = (url) => (HELPER ? HELPER + url + (url.includes('?') ? '&' : '?') + 'ezt=' + TOKEN() : url);
+const api = async (url, body) => { const hd = HELPER ? { 'x-ez-token': TOKEN() } : {}; const r = await fetch(at(url), body ? { method: 'POST', headers: { 'Content-Type': 'application/json', ...hd }, body: JSON.stringify(body) } : { headers: hd }); const j = await r.json(); if (!r.ok) throw new Error(j.error || r.statusText); return j; };
+const img = (p, w = 360) => HELPER + `/img?base=${encodeURIComponent(base)}&p=${encodeURIComponent(p)}&w=${w}&v=${S && S._v}`;
+const full = (p) => HELPER + `/img?base=${encodeURIComponent(base)}&p=${encodeURIComponent(p)}&w=2400&v=${S && S._v}`;
 const thumb = (p, w) => h('img', { src: img(p, w), loading: 'lazy', title: p, onclick: () => zoom(p) });
 function zoom(p) { const lb = $('#lightbox'); lb.querySelector('img').src = full(p); lb.hidden = false; }
 $('#lightbox').onclick = () => { $('#lightbox').hidden = true; };
@@ -113,7 +119,7 @@ function ensureViewer(force) {
   if (!force && viewerFor === base && !viewerStale) return;
   viewerFor = base; viewerStale = false;
   const at = viewerPos ? `#p${viewerPos.first}` : '';
-  $('#viewer').src = `/album?base=${encodeURIComponent(base)}&embed=1&t=${Date.now()}${at}`;
+  $('#viewer').src = HELPER + `/album?base=${encodeURIComponent(base)}&embed=1&t=${Date.now()}${at}`;
   void key;
 }
 addEventListener('message', (e) => {
@@ -129,7 +135,7 @@ function whereText() {
   return what + (d.length ? ` (${d.map((x) => 'Day ' + x).join(', ')})` : '');
 }
 $('#viewerReload').onclick = () => ensureViewer(true);
-$('#viewerOpen').onclick = () => window.open(`/album?base=${encodeURIComponent(base)}${viewerPos ? '#p' + viewerPos.first : ''}`, '_blank');
+$('#viewerOpen').onclick = () => window.open(HELPER + `/album?base=${encodeURIComponent(base)}${viewerPos ? '#p' + viewerPos.first : ''}`, '_blank');
 
 // ---------- build: steps ----------
 const STEPS = [
@@ -166,7 +172,7 @@ async function runStep(st) {
 let jobId = null;
 function watchJob(id, title, onEnd) {
   jobId = id; $('#jobView').hidden = true; $('#jobs').hidden = false; $('#jobTitle').textContent = title; $('#jobStatus').className = 'badge running'; $('#jobStatus').textContent = 'running'; $('#jobLog').textContent = ''; $('#jobStop').hidden = false;
-  const es = new EventSource(`/api/jobs/${id}/stream`);
+  const es = new EventSource(atT(`/api/jobs/${id}/stream`));
   es.onmessage = (m) => {
     const d = JSON.parse(m.data);
     if (d.line) { const pre = $('#jobLog'); pre.textContent += d.line + '\n'; pre.scrollTop = pre.scrollHeight; }
@@ -415,7 +421,7 @@ async function sendChat(text) {
 }
 function followChat(job) {
   chatJob = job; renderChat();
-  const es = new EventSource(`/api/jobs/${job}/stream`);
+  const es = new EventSource(atT(`/api/jobs/${job}/stream`));
   es.onmessage = (m) => {
     const d = JSON.parse(m.data);
     const cur = chatData && chatData.messages[chatData.messages.length - 1];
