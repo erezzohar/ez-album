@@ -13,7 +13,8 @@ const T = he ? {
   missing: (n) => `חסרים ${n} קבצי עמודים בתיקייה. צרו את תיקיית השיתוף מחדש.`, tooBig: (f) => `הקובץ ${f} גדול מ-8MB.`,
   found: (t, n, mb) => `${t}: ${n} עמודים, ${mb} MB`, noTrips: 'לא נמצאו טיולים שאתם בעלים או משתתפים בהם ב-TravelEZ.',
   replace: 'לטיול הזה כבר יש את האלבום הזה. הפרסום יחליף אותו.', fresh: 'אלבום חדש בטיול הזה.',
-  up: (k, n) => `מעלה ${k} מתוך ${n}…`, saving: 'שומר…', cleaning: 'מנקה קבצים ישנים…', done: 'פורסם!', open: 'פתיחת האלבום', signin: 'יש להתחבר קודם.',
+  up: (k, n) => `מעלה ${k} מתוך ${n}…`, checking: 'בודק מה כבר עלה…', same: (n) => `${n} עמודים כבר עלו ולא השתנו.`, nothing: 'הכול כבר עלה.',
+  failed: (n) => `${n} קבצים לא עלו. לחצו שוב על פרסום כדי להשלים (מה שכבר עלה לא יעלה שוב).`, saving: 'שומר…', cleaning: 'מנקה קבצים ישנים…', done: 'פורסם!', open: 'פתיחת האלבום', signin: 'יש להתחבר קודם.',
 } : {
   home: 'My albums', title: 'Publish an album to TravelEZ', intro: 'The pages go to the trip you choose, and only its members can see them.',
   step1: 'Choose the share folder', step1Sub: 'The folder EZ Album made (e.g. Georgia_Album, inside the trip folder). Only the finished pages are uploaded.',
@@ -22,7 +23,8 @@ const T = he ? {
   missing: (n) => `${n} page files are missing from the folder. Create the share folder again.`, tooBig: (f) => `${f} is larger than 8 MB.`,
   found: (t, n, mb) => `${t}: ${n} pages, ${mb} MB`, noTrips: 'No TravelEZ trips found that you own or take part in.',
   replace: 'This trip already has this album. Publishing replaces it.', fresh: 'A new album for this trip.',
-  up: (k, n) => `Uploading ${k} of ${n}…`, saving: 'Saving…', cleaning: 'Removing old files…', done: 'Published!', open: 'Open the album', signin: 'Please sign in first.',
+  up: (k, n) => `Uploading ${k} of ${n}…`, checking: 'Checking what is already uploaded…', same: (n) => `${n} files are already uploaded and unchanged.`, nothing: 'Everything is already uploaded.',
+  failed: (n) => `${n} files didn't upload. Click Publish again to finish (files already uploaded are skipped).`, saving: 'Saving…', cleaning: 'Removing old files…', done: 'Published!', open: 'Open the album', signin: 'Please sign in first.',
 };
 document.documentElement.lang = he ? 'he' : 'en'; document.documentElement.dir = he ? 'rtl' : 'ltr';
 for (const [id, k] of Object.entries({ tHome: 'home', tTitle: 'title', tIntro: 'intro', tStep1: 'step1', tStep1Sub: 'step1Sub', tPick: 'pick', tStep2: 'step2', tStep2Sub: 'step2Sub', tStep3: 'step3', tStep3Sub: 'step3Sub', go: 'go' })) $(id).textContent = T[k];
@@ -84,15 +86,36 @@ $('go').onclick = async () => {
   if (!pkg) return; err(null);
   const tripId = $('trip').value; const base = `trips/${tripId}/albums/${pkg.albumId}`;
   $('go').disabled = true; $('folder').disabled = true; $('trip').disabled = true; $('bar').hidden = false;
-  const n = pkg.up.length; let k = 0;
-  const step = (m) => { info('progress', m); $('barFill').style.width = Math.round((k / n) * 100) + '%'; };
+  let n = pkg.up.length; let k = 0;
+  const step = (m) => { info('progress', m); $('barFill').style.width = Math.round((k / Math.max(n, 1)) * 100) + '%'; };
+  const pool = async (items, size, fn) => { const q = [...items]; await Promise.all(Array.from({ length: size }, async () => { for (let x; (x = q.shift());) await fn(x); })); };
   try {
-    const queue = [...pkg.up];
-    const worker = async () => { for (let x; (x = queue.shift());) {
-      await S.uploadBytes(S.ref(storage, `${base}/${x.path}`), x.file, { contentType: 'image/jpeg', cacheControl: 'private, max-age=3600' });
-      k++; step(T.up(k, n));
-    } };
-    step(T.up(0, n)); await Promise.all([1, 2, 3, 4].map(worker));
+    // fingerprint each file; skip files already uploaded with the same fingerprint (re-publish, or resume after a failure)
+    step(T.checking);
+    const hex = (b) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join('');
+    await pool(pkg.up, 8, async (x) => { x.sha = x.sha || hex(await crypto.subtle.digest('SHA-256', await x.file.arrayBuffer())); });
+    const have = new Map();
+    for (const kind of ['pages', 'thumbs']) {
+      const list = await S.listAll(S.ref(storage, `${base}/${kind}`)).catch(() => ({ items: [] }));
+      await pool(list.items, 8, async (it) => { const m = await S.getMetadata(it).catch(() => null); if (m) have.set(it.fullPath, (m.customMetadata || {}).sha256); });
+    }
+    const todo = pkg.up.filter((x) => have.get(`${base}/${x.path}`) !== x.sha);
+    const skipped = pkg.up.length - todo.length; n = todo.length;
+    const failed = [];
+    const upload = async (x) => {
+      for (let attempt = 1; ; attempt++) {
+        try {
+          await S.uploadBytes(S.ref(storage, `${base}/${x.path}`), x.file, { contentType: 'image/jpeg', cacheControl: 'private, max-age=3600', customMetadata: { sha256: x.sha } });
+          return true;
+        } catch (e) {
+          if (attempt >= 3) { console.warn(x.path, e); failed.push(x.path); return false; }
+          await new Promise((r) => setTimeout(r, attempt * 2000));   // e.g. a permission still being applied
+        }
+      }
+    };
+    step(T.up(0, n));
+    await pool(todo, 4, async (x) => { await upload(x); k++; step(T.up(k, n)); });
+    if (failed.length) throw new Error(T.failed(failed.length));
     step(T.saving);
     await F.setDoc(F.doc(db, 'trips', tripId, 'albums', pkg.albumId), { ...pkg.record, updatedAt: new Date().toISOString(), publishedBy: user.uid });
     // a re-publish may have fewer pages: remove files the new version doesn't use
@@ -102,7 +125,7 @@ $('go').onclick = async () => {
       const list = await S.listAll(S.ref(storage, `${base}/${kind}`)).catch(() => ({ items: [] }));
       for (const it of list.items) if (!keep.has(it.fullPath)) await S.deleteObject(it).catch(() => {});
     }
-    $('barFill').style.width = '100%'; info('progress', T.done);
+    $('barFill').style.width = '100%'; info('progress', (n === 0 ? T.nothing + ' ' : skipped ? T.same(skipped) + ' ' : '') + T.done);
     const a = document.createElement('a'); a.href = `/a/${encodeURIComponent(tripId)}/${encodeURIComponent(pkg.albumId)}`; a.className = 'btn-link'; a.textContent = T.open;
     $('progress').append(' ', a);
   } catch (e) {

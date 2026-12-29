@@ -47,12 +47,12 @@ main{flex:1;position:relative;display:flex;align-items:center;justify-content:ce
   <button id="tocBtn" title="">☰</button>
   <h1 id="title"></h1>
   <span class="where" id="where"></span>
-  <button id="prev">‹</button><button id="next">›</button>
+  <button id="prev" dir="ltr">‹</button><button id="next" dir="ltr">›</button>
   <button id="modeBtn"></button><button id="gridBtn"></button><button id="fsBtn">⛶</button>
 </header>
 <div class="wrap">
   <nav id="toc"></nav>
-  <main id="stage"><div class="spread" id="spread"></div><div class="turn l" id="turnL">‹</div><div class="turn r" id="turnR">›</div><div class="hint" id="hint"></div></main>
+  <main id="stage"><div class="spread" id="spread"></div><div class="turn l" id="turnL" dir="ltr">‹</div><div class="turn r" id="turnR" dir="ltr">›</div><div class="hint" id="hint"></div></main>
 </div>
 <div class="grid" id="grid" hidden><button class="close" id="gridClose">×</button><div class="g" id="g"></div></div>
 <script>
