@@ -325,6 +325,14 @@ const server = http.createServer(async (req, res) => {
       runProc(job, process.execPath, ['cli/ez.js', 'export', base, ...(b.print ? ['--print'] : []), ...(b.zip === false ? ['--no-zip'] : [])]).then((c) => finish(job, c ? 'failed' : 'done'));
       return send(res, 200, { job: job.id });
     }
+    if (req.method === 'POST' && u.pathname === '/api/publish-prep') {   // share folder ready for the website's publish page?
+      const b = await readBody(req); const base = checkBase(b.base); const P = require('./lib/publish');
+      let m = null; try { m = P.publishManifest(base); if (!fs.existsSync(path.join(P.shareFolder(base), 'album.json'))) m = null; } catch { m = null; }
+      if (m) return send(res, 200, { folder: P.shareFolder(base), pages: m.record.pageCount, mb: (m.files.reduce((t, f) => t + f.bytes, 0) / 1048576).toFixed(1) });
+      const job = newJob('Share folder', base);       // missing, stale or from before publishing existed: make it again
+      runProc(job, process.execPath, ['cli/ez.js', 'export', base]).then((c) => finish(job, c ? 'failed' : 'done'));
+      return send(res, 200, { job: job.id });
+    }
     if (req.method === 'POST' && u.pathname === '/api/reveal') {      // open a folder of this trip in the file manager
       const b = await readBody(req); const base = checkBase(b.base); const p = path.resolve(base, b.path || '.');
       if (!knownBase(p) || !fs.existsSync(p)) throw new Error('not found');

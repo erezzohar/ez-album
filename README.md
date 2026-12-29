@@ -74,3 +74,20 @@ description, page specs), `_ezalbum/covers.json`, `_ezalbum/work/` (contact shee
 Originals are never moved (unless you choose *move* in step 1), renamed or deleted.
 
 Map data: Natural Earth 1:10m countries via `world-atlas` (public domain), in `data/`.
+
+## Album website (TravelEZ)
+
+`site/` is the EZ Album website, a second Firebase Hosting site in the TravelEZ project
+(`travelez-album.web.app`, planned custom domain `album.travelez.app`). People sign in with their
+TravelEZ account and see the albums of every trip they belong to; `/a/<tripId>/<albumId>` opens one in
+the same viewer as the app and the share folder.
+
+- Data: `trips/{tripId}/albums/{albumId}` in Firestore (titles, days, page list; see `lib/publish.js`),
+  pages in Storage under `trips/{tripId}/albums/{albumId}/pages|thumbs/pNNN.jpg`.
+- Access: TravelEZ's own rules (repo `my-trips-plans`, `lib/storage.rules` and `lib/firestore.rules`):
+  trip members read, owner/participants write.
+- Build and deploy: `npm run site:deploy` (needs `firebase login`). This deploys only the album site:
+  it never touches TravelEZ's app, rules or functions.
+- Local test against the emulators: serve `site/` with `firebase emulators:start --only hosting` and open
+  `http://127.0.0.1:5000/?emu=1`; run the auth (9099), Firestore (8085) and Storage (9198) emulators from
+  the TravelEZ repo so its rules apply.

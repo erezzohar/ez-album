@@ -291,6 +291,25 @@ $('#exportBtn').onclick = async () => {
   });
 };
 
+const SITE = 'https://travelez-album.web.app';
+$('#publishBtn').onclick = async () => {
+  const info = $('#publishInfo'); const name = (p) => p.split(/[\\/]/).pop();
+  const ready = async () => {
+    const r = await api('/api/publish-prep', { base });
+    if (r.job) {
+      info.textContent = 'Updating the share folder first…';
+      watchJob(r.job, 'Update share folder', (st) => { if (st === 'done') ready(); else info.textContent = 'Failed. See the log.'; });
+      return;
+    }
+    api('/api/reveal', { base, path: name(r.folder) });
+    window.open(SITE + '/publish', '_blank', 'noopener');
+    info.replaceChildren('✓ The publish page is open in a new tab. Sign in, click ', h('b', {}, 'Choose folder'), ' and pick ', h('b', {}, name(r.folder)),
+      ` (${r.pages} pages, ${r.mb} MB), shown in the window that just opened. `,
+      h('button', { type: 'button', class: 'btn', onclick: () => window.open(SITE + '/publish', '_blank', 'noopener') }, 'Open publish page again'));
+  };
+  try { await ready(); } catch (e) { info.textContent = e.message; }
+};
+
 // ---------- chat ("Ask Claude") ----------
 let ctxText = ''; let chatId = localStorage.getItem('ezalbum.chat') || null; let chatData = null; let chatJob = null; let ctxOn = true;
 const SUGGEST = [

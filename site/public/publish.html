@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Publish an album · EZ Album</title>
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/site.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/"><span class="mark">EZ</span><span>EZ Album</span><small>by TravelEZ</small></a>
+  <nav><a href="/" id="tHome"></a><span id="who"></span></nav>
+</header>
+<main class="pub">
+  <h1 id="tTitle"></h1>
+  <p class="muted" id="tIntro"></p>
+
+  <section class="card step">
+    <h2><span class="n">1</span><span id="tStep1"></span></h2>
+    <p class="muted" id="tStep1Sub"></p>
+    <label class="pick"><input id="folder" type="file" webkitdirectory multiple hidden><span id="tPick"></span></label>
+    <p id="folderInfo" class="info" hidden></p>
+  </section>
+
+  <section class="card step" id="s2" hidden>
+    <h2><span class="n">2</span><span id="tStep2"></span></h2>
+    <p class="muted" id="tStep2Sub"></p>
+    <select id="trip"></select>
+    <p id="tripInfo" class="info" hidden></p>
+  </section>
+
+  <section class="card step" id="s3" hidden>
+    <h2><span class="n">3</span><span id="tStep3"></span></h2>
+    <p class="muted" id="tStep3Sub"></p>
+    <button id="go" class="primary wide" type="button"></button>
+    <div class="bar" id="bar" hidden><i id="barFill"></i></div>
+    <p id="progress" class="info" hidden></p>
+  </section>
+  <p class="err" id="err" hidden></p>
+</main>
+<script type="module" src="/publish.js"></script>
+</body>
+</html>

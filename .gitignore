@@ -7,3 +7,7 @@ node_modules/
 _ezalbum/
 *_Album/
 *_Album.zip
+
+# Firebase deploy cache and logs (site/)
+site/.firebase/
+*-debug.log
